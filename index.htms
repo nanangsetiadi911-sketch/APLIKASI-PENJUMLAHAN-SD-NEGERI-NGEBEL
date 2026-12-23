@@ -282,6 +282,9 @@
                 <div class="card-glass rounded-2xl p-6 text-center border border-white/80">
                     <h3 class="text-lg font-extrabold text-slate-800 mb-1">Siap Mencongak Penjumlahan?</h3>
                     <p id="student-quiz-info" class="text-xs text-slate-500 font-medium mb-4">20 soal • Timer 5 menit • Essay</p>
+                    <div id="student-quiz-warning" class="hidden mb-4 mx-auto max-w-md rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-bold text-rose-700">
+                        ⚠️ Soal belum siap. Hubungi Guru Anda untuk menambahkan soal terlebih dahulu.
+                    </div>
                     <button type="button" id="btn-start-quiz" class="rounded-xl btn-indigo-grad px-8 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-200 transition active:scale-[0.98]">
                         Mulai Kuis Sekarang
                     </button>
@@ -344,7 +347,14 @@
                 <p class="text-xs font-bold uppercase tracking-wider text-emerald-600 mb-1">Kuis Selesai!</p>
                 <h3 id="result-score-text" class="text-5xl font-black text-slate-800 my-2">100</h3>
                 <p id="result-detail-text" class="text-sm text-slate-500 mb-5">Benar 20 dari 20 soal</p>
-                <button type="button" id="btn-back-home" class="rounded-xl btn-indigo-grad px-6 py-3 text-sm font-bold text-white">Kembali ke Beranda</button>
+                <div class="flex flex-wrap items-center justify-center gap-3">
+                    <button type="button" id="btn-retry-quiz" class="rounded-xl btn-orange-grad px-6 py-3 text-sm font-bold text-white shadow-md shadow-orange-200 transition active:scale-[0.98]">
+                        🔄 Kerjakan Lagi
+                    </button>
+                    <button type="button" id="btn-back-home" class="rounded-xl btn-indigo-grad px-6 py-3 text-sm font-bold text-white shadow-md shadow-indigo-200 transition active:scale-[0.98]">
+                        Kembali ke Beranda
+                    </button>
+                </div>
             </div>
         </div>
     </section>
@@ -920,7 +930,13 @@
             const modeText = quizTimerMode === 'combined' ? `${fastQuizDuration} menit` : `${fastQuizDuration} detik/soal`;
             const ansText = quizAnswerType === 'essay' ? 'Essay' : `Pilihan Ganda (${getOptionCount()} Opsi)`;
             if ($('student-quiz-info')) {
-                $('student-quiz-info').textContent = `${quizQuestionCount} soal • Timer ${modeText} • ${ansText}`;
+                if (currentUser?.role === 'student') {
+                    const poolCount = customQuestions.filter(q => String(q.kelas) === String(currentUser.kelas)).length;
+                    const qText = poolCount > 0 ? `${Math.min(poolCount, quizQuestionCount)} soal` : 'Belum ada soal';
+                    $('student-quiz-info').textContent = `${qText} • Timer ${modeText} • ${ansText}`;
+                } else {
+                    $('student-quiz-info').textContent = `${quizQuestionCount} soal • Timer ${modeText} • ${ansText}`;
+                }
             }
         }
 
@@ -1900,7 +1916,7 @@
             if ($('stat-total-questions')) $('stat-total-questions').textContent = customQuestions.length;
             if (!box) return;
             if (!customQuestions.length) {
-                box.innerHTML = `<p class="col-span-full text-center text-xs text-slate-400 py-4">Belum ada soal kustom. Soal akan dibuat otomatis saat kuis dimulai.</p>`;
+                box.innerHTML = `<p class="col-span-full text-center text-xs text-slate-400 py-4">Belum ada soal kustom. Tambahkan soal agar siswa dapat mulai mengerjakan kuis.</p>`;
                 return;
             }
             box.innerHTML = customQuestions.map((q, idx) => `
@@ -2137,20 +2153,37 @@
         });
 
         // ==================== LOGIKA KUIS SISWA ====================
-        function generateQuestions() {
+        function getTeacherQuestionsForStudent() {
+            if (!currentUser) return [];
             const pool = customQuestions.filter(q => String(q.kelas) === String(currentUser.kelas));
-            const list = [];
-            for (let i = 0; i < quizQuestionCount; i++) {
-                if (pool[i]) {
-                    list.push({ a: pool[i].a, b: pool[i].b, ans: pool[i].ans });
-                } else {
-                    const maxNum = Number(currentUser.kelas) <= 2 ? 20 : 50;
-                    const a = Math.floor(Math.random() * maxNum) + 1;
-                    const b = Math.floor(Math.random() * maxNum) + 1;
-                    list.push({ a, b, ans: a + b });
-                }
+            return pool.slice(0, quizQuestionCount).map(q => ({
+                a: Number(q.a),
+                b: Number(q.b),
+                ans: Number(q.ans)
+            }));
+        }
+
+        function generateSmartDistractors(correctAns, count) {
+            const opts = new Set([correctAns]);
+            const candidates = [
+                correctAns + 1, correctAns - 1,
+                correctAns + 2, correctAns - 2,
+                correctAns + 3, correctAns - 3,
+                correctAns + 5, correctAns - 5,
+                correctAns + 10, correctAns - 10
+            ].filter(v => v >= 0 && v !== correctAns);
+
+            while (opts.size < count && candidates.length) {
+                const idx = Math.floor(Math.random() * candidates.length);
+                const val = candidates.splice(idx, 1)[0];
+                opts.add(val);
             }
-            return list;
+            let offset = 1;
+            while (opts.size < count) {
+                opts.add(correctAns + offset);
+                offset++;
+            }
+            return [...opts].sort(() => Math.random() - 0.5);
         }
 
         function startTimer() {
@@ -2172,15 +2205,28 @@
             }, 1000);
         }
 
-        safeOnClick('btn-start-quiz', () => {
-            activeQuestions = generateQuestions();
+        function startQuizAttempt() {
+            const questions = getTeacherQuestionsForStudent();
+            if (!questions.length) {
+                $('student-quiz-warning')?.classList.remove('hidden');
+                showToast('Soal belum siap. Hubungi Guru Anda untuk menambahkan soal terlebih dahulu.', 'error');
+                return false;
+            }
+            $('student-quiz-warning')?.classList.add('hidden');
+            activeQuestions = questions;
             currentQIndex = 0;
             correctCount = 0;
             $('student-home-panel').classList.add('hidden');
+            $('student-result-panel').classList.add('hidden');
             $('student-quiz-panel').classList.remove('hidden');
             if (quizTimerMode === 'combined') startTimer();
             showQuestion();
-        });
+            return true;
+        }
+
+        safeOnClick('btn-start-quiz', () => startQuizAttempt());
+
+        safeOnClick('btn-retry-quiz', () => startQuizAttempt());
 
         function showQuestion() {
             if (currentQIndex >= activeQuestions.length) return finishQuiz();
@@ -2199,11 +2245,8 @@
                 const mc = $('quiz-mc-area');
                 mc.classList.remove('hidden');
                 const count = getOptionCount();
-                const opts = new Set([q.ans]);
-                while (opts.size < count) {
-                    opts.add(Math.max(1, q.ans + Math.floor(Math.random() * 11) - 5));
-                }
-                mc.innerHTML = [...opts].sort(() => Math.random() - 0.5).map(val => `
+                const opts = generateSmartDistractors(q.ans, count);
+                mc.innerHTML = opts.map(val => `
                     <button type="button" data-val="${val}" class="btn-mc-opt rounded-xl border border-blue-200 bg-white hover:bg-blue-50 py-3.5 text-lg font-extrabold text-slate-800 shadow-sm transition">${val}</button>
                 `).join('');
                 mc.querySelectorAll('.btn-mc-opt').forEach(b => b.onclick = () => handleAnswer(Number(b.dataset.val)));
@@ -2243,6 +2286,7 @@
         safeOnClick('btn-back-home', () => {
             $('student-result-panel').classList.add('hidden');
             $('student-home-panel').classList.remove('hidden');
+            updateSettingsSummaryUI();
             renderStudentHomeStats();
         });
 
